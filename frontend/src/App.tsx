@@ -104,6 +104,7 @@ const LINKS = {
   institutoAr: "https://institutoar.org.br/",
   respiraAmazonia: "https://ipam.org.br/wp-content/uploads/2024/11/RESPIRA-AMAZONIA-v2-1-1.pdf",
   instagram: "https://www.instagram.com/lqapucrio",
+  pnqar: "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2024/lei/L14850.htm",
 };
 
 const LEITURAS: { referencia: string; link: string; rotuloLink: string }[] = [
@@ -130,6 +131,11 @@ const LEITURAS: { referencia: string; link: string; rotuloLink: string }[] = [
       "Coalizão Respira Amazônia (2024). Desafios e perspectivas do monitoramento da qualidade do ar na Amazônia Legal — policy brief.",
     link: "https://ipam.org.br/wp-content/uploads/2024/11/RESPIRA-AMAZONIA-v2-1-1.pdf",
     rotuloLink: "PDF (IPAM)",
+  },
+  {
+    referencia: "Brasil (2024). Lei nº 14.850, de 2 de maio de 2024. Institui a Política Nacional de Qualidade do Ar.",
+    link: "https://www.planalto.gov.br/ccivil_03/_ato2023-2026/2024/lei/L14850.htm",
+    rotuloLink: "planalto.gov.br",
   },
   {
     referencia:
@@ -548,7 +554,7 @@ const indiceFaixaAtual = (valor: number) => {
   return 4;
 };
 
-// ─── ABA 1: MAPA ────────────────────────────────────────────────────────
+// ─── ABA IQAr (MAPA) ────────────────────────────────────────────────────────
 
 const obterCorIQA = (corOriginal?: string, qualidade?: string) => {
   const corLower = corOriginal?.toLowerCase();
@@ -993,7 +999,7 @@ export function DashboardTab({
   );
 }
 
-// ─── ABA 2: PAINEL E GRÁFICOS ────────────────────────────────────────────────
+// ─── ABA SALA DE MONITORAMENTO ────────────────────────────────────────────────
 
 const METRICAS = [
   "IQA",
@@ -1616,6 +1622,125 @@ function CartaoEstacao({ irPara }: { irPara: (t: Tab) => void }) {
   );
 }
 
+// Definição dos poluentes (exibida na Sala de Monitoramento)
+const POLUENTES_INFO: {
+  metrica: Metrica;
+  nome: string;
+  definicao: string;
+  fontes: string;
+  saude: string;
+  media: string;
+}[] = [
+  {
+    metrica: "PM2.5",
+    nome: "Material particulado fino",
+    definicao: "Partículas sólidas ou líquidas com diâmetro de até 2,5 micrômetros, cerca de 30 vezes mais finas que um fio de cabelo.",
+    fontes: "Escapamento de veículos (sobretudo a diesel), queimadas, indústrias e reações químicas na própria atmosfera.",
+    saude: "Chegam aos alvéolos pulmonares e à corrente sanguínea; associadas a asma, bronquite, infarto e AVC.",
+    media: "24 horas",
+  },
+  {
+    metrica: "PM10",
+    nome: "Material particulado inalável",
+    definicao: "Partículas com diâmetro de até 10 micrômetros, como poeira, fuligem e pólen.",
+    fontes: "Poeira de ruas e obras levantada pelo vento e pelo trânsito, veículos, indústrias e sal marinho.",
+    saude: "Depositam-se nas vias aéreas superiores e irritam nariz, garganta e olhos.",
+    media: "24 horas",
+  },
+  {
+    metrica: "O3",
+    nome: "Ozônio troposférico",
+    definicao: "Gás oxidante formado perto do solo pela reação de óxidos de nitrogênio com compostos orgânicos voláteis sob luz solar. Não é emitido diretamente: é um poluente secundário.",
+    fontes: "Seus precursores vêm principalmente de veículos, indústrias e uso de solventes. Aumenta em dias quentes e ensolarados.",
+    saude: "Irrita as vias respiratórias, reduz a função pulmonar e agrava a asma.",
+    media: "8 horas",
+  },
+  {
+    metrica: "NO2",
+    nome: "Dióxido de nitrogênio",
+    definicao: "Gás de tom castanho-avermelhado, formado na queima de combustíveis em altas temperaturas.",
+    fontes: "Principalmente o tráfego de veículos; também termelétricas e indústrias.",
+    saude: "Irrita as vias respiratórias e aumenta a suscetibilidade a infecções. Participa da formação do ozônio e da chuva ácida.",
+    media: "1 hora",
+  },
+  {
+    metrica: "SO2",
+    nome: "Dióxido de enxofre",
+    definicao: "Gás incolor de odor forte e irritante.",
+    fontes: "Queima de combustíveis que contêm enxofre, em indústrias, navios e motores a diesel.",
+    saude: "Provoca irritação e estreitamento das vias aéreas, sobretudo em asmáticos. Forma partículas de sulfato e chuva ácida.",
+    media: "24 horas",
+  },
+  {
+    metrica: "CO",
+    nome: "Monóxido de carbono",
+    definicao: "Gás incolor e inodoro, produzido pela combustão incompleta.",
+    fontes: "Veículos, queima de biomassa e processos industriais.",
+    saude: "Liga-se à hemoglobina e reduz o transporte de oxigênio no sangue; em altas concentrações causa dor de cabeça, tontura e intoxicação.",
+    media: "8 horas",
+  },
+];
+
+function ConhecaOsPoluentes() {
+  return (
+    <div>
+      <h3 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-[#1a1a1a] mb-2 flex items-center gap-3">
+        <span className="inline-block w-4 h-4 rounded-full bg-[#FF8A3D] border-[3px] border-[#1a1a1a]" aria-hidden />
+        Conheça os Poluentes
+      </h3>
+      <p className="text-xs text-stone-700 font-semibold mb-4 max-w-3xl leading-relaxed">
+        O que é cada poluente medido pela estação, de onde ele vem e como afeta a saúde. O tempo de média é o usado no cálculo do IQAr pela CONAMA 506/2024.
+      </p>
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {POLUENTES_INFO.map((p) => {
+          const cfg = METRICA_CONFIG[p.metrica];
+          const naoMonitorado = p.metrica === "CO" && !CO_MONITORADO;
+          return (
+            <div
+              key={p.metrica}
+              className={`relative overflow-hidden bg-white border-[3px] border-[#1a1a1a] rounded-2xl p-5 shadow-[4px_4px_0_#1a1a1a] ${CARD_HOVER}`}
+            >
+              <span aria-hidden className="absolute inset-x-0 top-0 h-2" style={{ backgroundColor: cfg.color }} />
+              <div className="flex items-start justify-between gap-3 mt-1">
+                <div>
+                  <p className="font-display text-2xl font-extrabold" style={{ color: cfg.color }}>
+                    {cfg.label}
+                  </p>
+                  <p className="font-display text-sm font-extrabold text-[#1a1a1a]">{p.nome}</p>
+                </div>
+                <span className="text-2xl" aria-hidden>
+                  {cfg.icone}
+                </span>
+              </div>
+              <p className="text-xs text-stone-800 mt-3 leading-relaxed">{p.definicao}</p>
+              <dl className="mt-3 space-y-2 text-[11px] leading-relaxed">
+                <div>
+                  <dt className="font-mono font-bold uppercase text-stone-600 text-[10px]">Principais fontes</dt>
+                  <dd className="text-stone-800">{p.fontes}</dd>
+                </div>
+                <div>
+                  <dt className="font-mono font-bold uppercase text-stone-600 text-[10px]">Efeitos à saúde</dt>
+                  <dd className="text-stone-800">{p.saude}</dd>
+                </div>
+              </dl>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <span className="text-[10px] font-mono font-bold bg-[#D6F0FF] border-2 border-[#1a1a1a] rounded-full px-2 py-0.5">
+                  Média no IQAr: {p.media}
+                </span>
+                {naoMonitorado && (
+                  <span className="text-[10px] font-mono font-bold bg-stone-200 border-2 border-[#1a1a1a] rounded-full px-2 py-0.5">
+                    Não monitorado nesta estação
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function GraficosTab({
   historico,
   iqa,
@@ -1648,7 +1773,7 @@ export function GraficosTab({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <CartaoEstacao irPara={irPara} />
 
-        {/* IQAr oficial: a mesma fonte do topo e da aba Mapa */}
+        {/* IQAr oficial: a mesma fonte do topo e da aba IQAr */}
         <div className={`${CARD} p-6 flex flex-col`}>
           <p className="text-[10px] font-mono font-bold uppercase tracking-widest text-stone-600">IQAr agora</p>
           <div className="flex items-end gap-3 mt-2">
@@ -1666,7 +1791,7 @@ export function GraficosTab({
             Poluente determinante: {normalizarPoluente(iqa.poluenteDeterminante || "")}
           </p>
           <p className="text-[11px] text-stone-700 mt-3 leading-relaxed">
-            Calculado com as médias móveis da CONAMA 506/2024: MP<sub>2,5</sub>, MP<sub>10</sub> e SO<sub>2</sub> em 24 h; O<sub>3</sub> e CO em 8 h; NO<sub>2</sub> em 1 h. É o mesmo valor da faixa “Ao vivo” e da aba Mapa.
+            Calculado com as médias móveis da CONAMA 506/2024: MP<sub>2,5</sub>, MP<sub>10</sub> e SO<sub>2</sub> em 24 h; O<sub>3</sub> e CO em 8 h; NO<sub>2</sub> em 1 h. É o mesmo valor da faixa “Ao vivo” e da aba IQAr.
           </p>
         </div>
 
@@ -1738,6 +1863,8 @@ export function GraficosTab({
         </p>
       </div>
 
+      <ConhecaOsPoluentes />
+
       <div>
         <h3 className="font-display text-2xl sm:text-3xl font-extrabold uppercase tracking-tight text-[#1a1a1a] mb-4 flex items-center gap-3">
           <span className="inline-block w-4 h-4 rounded-full bg-[#2699E6] border-[3px] border-[#1a1a1a]" aria-hidden />
@@ -1771,7 +1898,7 @@ export function GraficosTab({
   );
 }
 
-// ─── ABA 3: INFORMAÇÕES ──────────────────────────────────────────────────────
+// ─── ABA SAIBA MAIS ──────────────────────────────────────────────────────
 
 function CartaoLink({
   titulo,
@@ -1857,34 +1984,34 @@ function InformacoesTab() {
           </div>
 
           <div>
-            <SectionLabel>Cuidados durante a Passagem do El Niño</SectionLabel>
+            <SectionLabel>Como a Temperatura e a Chuva Afetam a Qualidade do Ar</SectionLabel>
             <div className="relative overflow-hidden p-6 rounded-2xl bg-[#FFF6B3] border-[3px] border-[#1a1a1a] shadow-[5px_5px_0_#1a1a1a] space-y-4">
-              <span aria-hidden className="iqa-wiggle absolute right-4 top-3 text-4xl select-none">🌡️</span>
+              <span aria-hidden className="iqa-wiggle absolute right-4 top-3 text-4xl select-none">🌦️</span>
               <p className="text-sm text-stone-900 leading-relaxed pr-12">
-                O fenômeno <strong className="bg-[#FF8A3D] text-[#1a1a1a] font-extrabold px-1.5 py-0.5 rounded-md border-2 border-[#1a1a1a]">El Niño</strong> altera o clima global; no Rio de Janeiro, ele provoca temperaturas acima da média e frentes frias que geram chuvas volumosas. Isso favorece episódios de temporais severos e picos de calor extremo.
+                A quantidade de poluentes emitida varia pouco de um dia para o outro. O que muda muito é o <strong className="bg-[#FF8A3D] text-[#1a1a1a] font-extrabold px-1.5 py-0.5 rounded-md border-2 border-[#1a1a1a]">tempo</strong>: temperatura, chuva, vento e umidade decidem se os poluentes se espalham, se acumulam ou se formam novos poluentes na atmosfera.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
                 {[
                   {
                     n: "01",
-                    titulo: "Hidratação Reforçada",
-                    texto: "Beba água constantemente e mantenha ambientes bem arejados ou climatizados para enfrentar os picos de calor extremo.",
+                    titulo: "Calor e sol forte: mais ozônio",
+                    texto: "O ozônio se forma com luz solar a partir de gases emitidos por veículos e indústrias. Por isso costuma subir nas tardes quentes e ensolaradas, e as ondas de calor favorecem esses episódios.",
                   },
                   {
                     n: "02",
-                    titulo: "Atenção aos Horários",
-                    texto: "Evite exercícios ao ar livre nos horários de pico de calor (10h às 16h) e fique atento a alertas de suspensões de atividades externas emitidas pelos órgãos oficiais.",
+                    titulo: "Inversão térmica: poluentes presos",
+                    texto: "Em noites frias, de céu limpo e pouco vento, uma camada de ar frio fica presa junto ao solo, sob ar mais quente. Os poluentes não sobem e se acumulam, sobretudo partículas e NO₂.",
                   },
                   {
                     n: "03",
-                    titulo: "Acompanhe os Índices",
-                    texto: "Monitore diariamente o Alerta Rio e os avisos do Centro de Operações Rio (COR) para planejar suas atividades diárias com segurança.",
+                    titulo: "Chuva: o ar é “lavado”",
+                    texto: "As gotas de chuva capturam partículas e gases solúveis e os levam ao chão. Depois de uma boa chuva, o IQAr costuma cair. Frentes frias também trazem vento, que ajuda a dispersar a poluição.",
                   },
                   {
                     n: "04",
-                    titulo: "Prevenção em Dias de Tempestade",
-                    texto: "Em caso de chuva forte, evite deslocamentos, não enfrente bolsões d'água e fique atento às sirenes de aviso da Defesa Civil, caso morar em áreas de risco.",
+                    titulo: "Tempo seco e sem vento: acúmulo",
+                    texto: "Longos períodos sem chuva deixam mais poeira no ar e favorecem queimadas. Com pouco vento, os poluentes demoram a se espalhar e as concentrações sobem.",
                   },
                 ].map((d, i) => (
                   <div
@@ -1904,6 +2031,107 @@ function InformacoesTab() {
                   </div>
                 ))}
               </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <p className="text-xs text-stone-900 leading-relaxed bg-white/70 border-2 border-[#1a1a1a] rounded-xl p-3">
+                  <strong>E no Rio de Janeiro?</strong> O inverno, mais seco e com mais inversões térmicas, tende a acumular partículas. O verão, quente e ensolarado, favorece o ozônio, mas as chuvas frequentes ajudam a limpar o ar.
+                </p>
+                <p className="text-xs text-stone-900 leading-relaxed bg-white/70 border-2 border-[#1a1a1a] rounded-xl p-3">
+                  <strong>Experimente:</strong> na Sala de Monitoramento, alterne entre temperatura, umidade e os poluentes no gráfico e compare como eles variam ao longo do dia.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Política Nacional de Qualidade do Ar */}
+      <div>
+        <SectionLabel>Política Nacional de Qualidade do Ar</SectionLabel>
+        <div className={`${CARD} overflow-hidden`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-6 py-4 bg-[#9B5CFF] border-b-[3px] border-[#1a1a1a]">
+            <div>
+              <p className="font-display text-xl font-extrabold text-white [text-shadow:2px_2px_0_#1a1a1a]">
+                Lei nº 14.850, de 2 de maio de 2024
+              </p>
+              <p className="text-xs text-white font-semibold mt-1">
+                Institui a Política Nacional de Qualidade do Ar (PNQAr): princípios, objetivos e instrumentos para gerir a qualidade do ar em todo o país.
+              </p>
+            </div>
+            <a
+              href={LINKS.pnqar}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={`shrink-0 inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-[#1a1a1a] text-xs font-bold ${BOTAO}`}
+            >
+              Ler a lei <IconeLinkExterno />
+            </a>
+          </div>
+
+          <div className="p-6 grid grid-cols-1 md:grid-cols-3 gap-4">
+            {[
+              {
+                titulo: "Objetivos",
+                cor: "#D6F0FF",
+                itens: [
+                  "Preservar a saúde pública, o bem-estar e a qualidade ambiental",
+                  "Garantir o monitoramento adequado da qualidade do ar",
+                  "Reduzir de forma progressiva as emissões e as concentrações de poluentes",
+                  "Incentivar pesquisa, inovação e tecnologias limpas",
+                  "Integrar-se às políticas de mudança do clima",
+                  "Dar amplo acesso aos dados de monitoramento",
+                ],
+              },
+              {
+                titulo: "Princípios",
+                cor: "#FFE0EE",
+                itens: [
+                  "Prevenção e precaução",
+                  "Poluidor-pagador e protetor-recebedor",
+                  "Desenvolvimento sustentável",
+                  "Direito da sociedade à informação e ao controle social",
+                  "Atenção às populações vulneráveis, em especial os grupos sensíveis",
+                ],
+              },
+              {
+                titulo: "Instrumentos",
+                cor: "#D8F8E6",
+                itens: [
+                  "Limites máximos de emissão",
+                  "Padrões de qualidade do ar, definidos pelo CONAMA",
+                  "Monitoramento da qualidade do ar",
+                  "Inventário de emissões",
+                  "Planos de gestão e de controle de fontes",
+                  "MonitorAr, o sistema nacional de dados",
+                  "Incentivos fiscais e fundos ambientais",
+                ],
+              },
+            ].map((b) => (
+              <div key={b.titulo} className="p-4 rounded-xl border-[2.5px] border-[#1a1a1a] shadow-[3px_3px_0_#1a1a1a]" style={{ backgroundColor: b.cor }}>
+                <p className="font-display text-base font-extrabold text-[#1a1a1a]">{b.titulo}</p>
+                <ul className="mt-2 space-y-1.5 text-[11px] text-stone-800 leading-relaxed list-disc pl-4">
+                  {b.itens.map((it) => (
+                    <li key={it}>{it}</li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
+
+          <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs text-stone-800 leading-relaxed">
+            <div className="p-4 rounded-xl bg-[#FFF8E1] border-2 border-[#1a1a1a]">
+              <p className="font-display font-extrabold text-[#1a1a1a] mb-1">O que muda na prática</p>
+              <ul className="list-disc pl-4 space-y-1">
+                <li>Os órgãos ambientais devem formar uma Rede Nacional de Monitoramento da Qualidade do Ar, com dados integrados ao MonitorAr.</li>
+                <li>Os estados devem divulgar o IQAr à população e publicar todo ano um relatório de avaliação da qualidade do ar, com resumo em linguagem acessível.</li>
+                <li>O Ministério do Meio Ambiente deve elaborar um Plano Nacional de Gestão da Qualidade do Ar, com horizonte de 20 anos e revisão a cada 4 anos.</li>
+              </ul>
+            </div>
+            <div className="p-4 rounded-xl bg-[#FFF8E1] border-2 border-[#1a1a1a]">
+              <p className="font-display font-extrabold text-[#1a1a1a] mb-1">E a estação PUC-Rio?</p>
+              <p>
+                A estação não faz parte da rede oficial, mas dialoga com objetivos da lei: estimula a pesquisa aplicada em tecnologias de monitoramento, amplia o acesso da sociedade a dados sobre o ar e contribui para a educação ambiental.
+              </p>
             </div>
           </div>
         </div>
@@ -1989,7 +2217,7 @@ function InformacoesTab() {
   );
 }
 
-// ─── ABA 4: QUIZ DO AR ───────────────────────────────────────────────────────
+// ─── ABA QUIZ DO AR ───────────────────────────────────────────────────────
 
 interface PerguntaQuiz {
   pergunta: string;
@@ -2182,7 +2410,7 @@ function QuizPerguntas() {
         <p className="text-sm text-stone-800 max-w-md">
           {pct >= 70
             ? "Ótimo resultado! Que tal compartilhar o que aprendeu?"
-            : "Dá para ir mais longe: a aba Informações e a aba Sobre o projeto explicam tudo o que caiu no quiz."}
+            : "Dá para ir mais longe: as abas Saiba Mais e Sobre o Projeto explicam tudo o que caiu no quiz."}
         </p>
         <button onClick={reiniciar} className={`text-sm font-mono font-bold bg-[#FF5FA2] text-[#1a1a1a] px-6 py-3 rounded-xl ${BOTAO}`}>
           Refazer o quiz
@@ -2631,7 +2859,7 @@ function QuizTab() {
   );
 }
 
-// ─── ABA 5: SOBRE O PROJETO ──────────────────────────────────────────────────
+// ─── ABA SOBRE O PROJETO (primeira aba) ──────────────────────────────────────────────────
 
 function BlocoSobre({
   titulo,
@@ -2738,7 +2966,7 @@ function SobreTab({ irPara }: { irPara: (t: Tab) => void }) {
           onClick={() => irPara("dashboard")}
           className="text-[11px] font-mono font-bold underline decoration-2 underline-offset-2 hover:text-[#2699E6]"
         >
-          Ver a estação no mapa →
+          Ver a estação na aba IQAr →
         </button>
       </BlocoSobre>
 
@@ -2840,17 +3068,17 @@ function SobreTab({ irPara }: { irPara: (t: Tab) => void }) {
 // ─── ROOT ─────────────────────────────────────────────────────────────────────
 
 const ABAS: { id: Tab; label: string; icone: string; cor: string }[] = [
-  { id: "dashboard", label: "Mapa", icone: "🗺️", cor: TEMA.verde },
-  { id: "graficos", label: "Painel e Gráficos", icone: "📈", cor: TEMA.azul },
-  { id: "informacoes", label: "Informações", icone: "💡", cor: TEMA.laranja },
-  { id: "jogo", label: "Quiz do Ar", icone: "🧩", cor: TEMA.rosa },
   { id: "sobre", label: "Sobre o Projeto", icone: "📘", cor: TEMA.roxo },
+  { id: "dashboard", label: "IQAr", icone: "🗺️", cor: TEMA.verde },
+  { id: "graficos", label: "Sala de Monitoramento", icone: "📈", cor: TEMA.azul },
+  { id: "informacoes", label: "Saiba Mais", icone: "💡", cor: TEMA.laranja },
+  { id: "jogo", label: "Quiz do Ar", icone: "🧩", cor: TEMA.rosa },
 ];
 
 const ABAS_COM_DADOS: Tab[] = ["dashboard", "graficos"];
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>("dashboard");
+  const [tab, setTab] = useState<Tab>("sobre");
   const [dadosApi, setDadosApi] = useState<RespostaFront | null>(null);
   const [carregando, setCarregando] = useState<boolean>(true);
   const [erro, setErro] = useState<string | null>(null);
