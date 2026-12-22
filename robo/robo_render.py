@@ -1,5 +1,16 @@
+"""
+Robô de coleta da estação MS800A (LQA/PUC-Rio) — versão para o Render (Cron Job).
+
+Roda UMA coleta e termina. O agendamento (de hora em hora) é feito pelo Render.
+Todas as senhas vêm de variáveis de ambiente cadastradas no painel do Render.
+
+Para testar no computador (Linux/Mac com Chromium): defina as variáveis e rode
+    python robo_render.py
+Para rodar em loop, como no laptop, use:
+    python robo_render.py --loop
+"""
+import sys
 import requests
-import schedule
 import time
 import base64
 import ddddocr
@@ -18,26 +29,35 @@ from zoneinfo import ZoneInfo
 from selenium import webdriver
 from selenium.webdriver.common.by import By
 from selenium import webdriver
-from selenium.webdriver.edge.service import Service as EdgeService
-from selenium.webdriver.edge.options import Options as EdgeOptions
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.common.action_chains import ActionChains
-from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
 
 ocr = ddddocr.DdddOcr(show_ad=False)
 
-SITE_URL        = os.getenv("SITE_URL") or "https://cloud.daqinwulian.cn/login?redirect=%2Findex"
-USERNAME       = os.getenv("EMP_USERNAME") or "Bengal9"
-PASSWORD       = os.getenv("EMP_PASSWORD") or "@LQAPucRio"
+FUSO = ZoneInfo("America/Sao_Paulo")
+
+def agora_brasilia():
+    """Horário de Brasília sem fuso (o servidor do Render roda em UTC)."""
+    return datetime.now(FUSO).replace(tzinfo=None)
+
+def variavel_obrigatoria(nome):
+    valor = os.getenv(nome)
+    if not valor:
+        print(f"❌ Variável de ambiente '{nome}' não configurada. Cadastre-a no Render (Environment).")
+        sys.exit(1)
+    return valor
+
+SITE_URL       = os.getenv("SITE_URL") or "https://cloud.daqinwulian.cn/login?redirect=%2Findex"
+USERNAME       = variavel_obrigatoria("EMP_USERNAME")
+PASSWORD       = variavel_obrigatoria("EMP_PASSWORD")
+
+# Quantas horas completas buscar a cada execução (cobre atrasos e falhas anteriores)
+HORAS_POR_COLETA = int(os.getenv("HORAS_POR_COLETA") or "3")
 XPATH_AUTHCODE = (
     "//input["
     "contains(translate(@placeholder, 'AUTHCODE', 'authcode'), 'authcode') or "
@@ -45,17 +65,19 @@ XPATH_AUTHCODE = (
     "contains(@class, 'captcha') or contains(@placeholder, 'Code')"
     "]"
 )
-# Adicione ou ajuste essas variáveis no topo do seu script:
-EMAIL_REMETENTE = "helenaa.1211@gmail.com"        # O seu e-mail do Gmail
-SENHA_REMETENTE = "ouwl zijh mbyc sntm"       # A SENHA DE APP DE 16 DÍGITOS que você gerou
-EMAIL_DESTINATARIO = "helenaa.1211@gmail.com"     # Para onde o relatório deve ir (pode ser o seu mesmo)
-ID_PASTA_DRIVE = os.getenv("GOOGLE_DRIVE_FOLDER_ID") or "1w-dx2f457PLQoaINizQvNgNbWFkz6Pxt"
-PASTA_DOWNLOADS = os.getcwd() 
+# E-mail de alerta (opcional: sem essas variáveis, o robô só não envia e-mail)
+EMAIL_REMETENTE    = os.getenv("GMAIL_REMETENTE") or ""
+SENHA_REMETENTE    = os.getenv("GMAIL_SENHA_APP") or ""
+EMAIL_DESTINATARIO = os.getenv("EMAIL_DESTINATARIO") or EMAIL_REMETENTE
+
+# No Render não há disco permanente: usa uma pasta temporária
+PASTA_DOWNLOADS = os.getenv("PASTA_DOWNLOADS") or "/tmp/downloads"
+os.makedirs(PASTA_DOWNLOADS, exist_ok=True)
 
 MINIMO_MEDICOES_HORA = 55   
 MINIMO_MEDICOES_DIA  = 1380 
 
-NOMES_ARQUIVOS_DRIVE = {
+NOMES_ARQUIVOS_DRIVE = {  # nomes das planilhas anexadas ao e-mail de alerta
     "bruto":   "Sensor_Referencia_PUC_Bruto.xlsx",
     "horario": "Sensor_Referencia_PUC_Media_Horaria.xlsx",
     "diario":  "Sensor_Referencia_PUC_Media_Diaria.xlsx",
@@ -123,12 +145,15 @@ def verificar_medicoes_incompletas(df_horario, df_diario, col_tempo):
     return "\n".join(avisos) if avisos else None
 
 def enviar_relatorios_por_email(arquivos_para_enviar, aviso_medições=None):
+    if not EMAIL_REMETENTE or not SENHA_REMETENTE:
+        print("ℹ️ E-mail não configurado (GMAIL_REMETENTE / GMAIL_SENHA_APP). Alerta não enviado.")
+        return
     print("Preparando o envio do e-mail com os relatórios...")
     
     msg = MIMEMultipart()
     msg['From'] = EMAIL_REMETENTE
     msg['To'] = EMAIL_DESTINATARIO
-    msg['Subject'] = f"📊 Relatório Automação Sensor PUC-Rio - {datetime.now().strftime('%d/%m/%Y')}"
+    msg['Subject'] = f"📊 Relatório Automação Sensor PUC-Rio - {agora_brasilia().strftime('%d/%m/%Y')}"
     
     # Corpo do e-mail
     corpo = "Olá!\n\nOs relatórios diários do Sensor de Referência da PUC-Rio foram gerados com sucesso.\n"
@@ -167,39 +192,65 @@ def merge_sem_duplicatas(df_drive, df_novo, col_tempo):
     df_merged = df_merged.sort_values(col_tempo).reset_index(drop=True)
     return df_merged
 
-def salvar_no_drive(service, df, nome, col_tempo):
-    print(f"Salvando '{nome}' no Drive...")
-    file_id = buscar_arquivo_drive(service, nome)
-    if file_id:
-        print(f"Arquivo encontrado, baixando para merge")
-        df_existente = baixar_df_drive(service, file_id)
-        df_final = merge_sem_duplicatas(df_existente, df, col_tempo)
-        linhas_novas = len(df_final) - len(df_existente)
-        print(f"{linhas_novas} linhas novas adicionadas ({len(df_final)} total)")
-    else:
-        print(f"Arquivo não encontrado no Drive, criando novo")
-        df_final = df
-    cols_num = df_final.select_dtypes(include="number").columns
-    df_final[cols_num] = df_final[cols_num].round(4)
-    upload_df_drive(service, df_final, nome, file_id)
-
-# SUBSTITUA a antiga função calcular_periodo_ontem() por esta:
-def calcular_periodo_ultima_hora():
-    agora = datetime.now()
-    uma_hora_atras = agora - timedelta(hours=1)
-    
-    # Retorna o intervalo exato dos últimos 60 minutos
-    inicio = uma_hora_atras.strftime("%Y-%m-%d %H:%M:%S")
-    fim = agora.strftime("%Y-%m-%d %H:%M:%S")
-    return inicio, fim
-
 def selecionar_idioma_english(driver, wait):
-    radio_english = wait.until(EC.presence_of_element_located(
-        (By.XPATH, "//input[@type='radio' and @value='en']")
-    ))
-    driver.execute_script("arguments[0].click();", radio_english)
-    time.sleep(1)
+    from selenium.webdriver.common.action_chains import ActionChains
+    time.sleep(3)
+    try:
+        candidatos = driver.find_elements(
+            By.XPATH,
+            "//*[self::span or self::div or self::button]"
+            "[contains(normalize-space(), '中文') or contains(normalize-space(), 'English')]"
+        )
+        gatilhos = [e for e in candidatos if e.is_displayed() and 0 < len(e.text.strip()) <= 15]
+        if not gatilhos:
+            raise Exception("Botão de idioma não encontrado")
+        gatilho = gatilhos[-1]
 
+        if "English" in gatilho.text:
+            print("Idioma já está em English.")
+            return
+
+        print(f"[diag] Botão de idioma: texto='{gatilho.text}' classe='{gatilho.get_attribute('class')}'")
+
+        xpath_opcao = "//*[contains(normalize-space(), 'English') and string-length(normalize-space()) < 20]"
+
+        # Tenta abrir o menu de 3 jeitos: passar o mouse, clique normal e clique via JS
+        acoes = [
+            lambda: ActionChains(driver).move_to_element(gatilho).perform(),
+            lambda: gatilho.click(),
+            lambda: driver.execute_script("arguments[0].click();", gatilho),
+        ]
+        opcao = None
+        for acao in acoes:
+            try:
+                acao()
+            except Exception:
+                pass
+            time.sleep(2)
+            visiveis = [i for i in driver.find_elements(By.XPATH, xpath_opcao) if i.is_displayed()]
+            if visiveis:
+                opcao = visiveis[-1]
+                break
+
+        if not opcao:
+            driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_menu_idioma.png"))
+            todos = driver.find_elements(By.XPATH, xpath_opcao)
+            print(f"[diag] Elementos com 'English' na página: {len(todos)}")
+            for t in todos[:5]:
+                print(f"[diag]  <{t.tag_name}> visível={t.is_displayed()} classe='{t.get_attribute('class')}' texto='{t.get_attribute('textContent').strip()}'")
+            raise Exception("Opção 'English' não apareceu no menu")
+
+        print(f"[diag] Opção encontrada: <{opcao.tag_name}> '{opcao.text}'")
+        try:
+            opcao.click()
+        except Exception:
+            driver.execute_script("arguments[0].click();", opcao)
+        time.sleep(3)
+        print("Idioma trocado para English.")
+    except Exception as e:
+        driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_login.png"))
+        print(f"⚠️ Não foi possível trocar o idioma: {e}. Print salvo em debug_login.png")
+        
 def ocr_captcha(driver):
     """
     Obtém os bytes da imagem do CAPTCHA de forma robusta e classifica via dddddocr.
@@ -259,6 +310,7 @@ def fazer_login(driver, wait):
         "//input["
         "contains(translate(@placeholder, 'AUTHCODE', 'authcode'), 'authcode') or "
         "contains(translate(@placeholder, 'CODE', 'code'), 'code') or "
+        "contains(@placeholder, '验证码') or "
         "contains(@id, 'auth') or contains(@name, 'auth') or "
         "contains(@class, 'captcha')"
         "]"
@@ -348,7 +400,7 @@ def passo1_abrir_menu(driver, wait):
     ]
     for by, seletor in seletores:
         try:
-            elemento = wait.until(EC.presence_of_element_located((by, seletor)))
+            elemento = WebDriverWait(driver, 5).until(EC.presence_of_element_located((by, seletor)))
             driver.execute_script("arguments[0].scrollIntoView(true);", elemento)
             driver.execute_script("arguments[0].click();", elemento)
             print(f"Menu aberto com seletor: {seletor}")
@@ -358,14 +410,15 @@ def passo1_abrir_menu(driver, wait):
             print(f"Falhou com '{seletor}': {e}")
             continue
     driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_menu.png"))
-    raise Exception("Não foi possível encontrar o botão AdminConfig")
+    print("⚠️ Botão AdminConfig não encontrado. Seguindo pelo menu lateral (☰).")
 
 def passo2_navegar_history_data(driver, wait):
     seletores_datacenter = [
         (By.XPATH, "//div[contains(@class,'el-submenu__title')][.//span[text()='Data center']]"),
-        (By.XPATH, "//li[contains(@class,'el-submenu')][.//span[text()='Data center']]"),
-        (By.XPATH, "//*[contains(@class,'el-submenu')]//span[text()='Data center']"),
-        (By.XPATH, "//*[text()='Data center']/ancestor::li"),
+        (By.XPATH, "//div[contains(@class,'el-sub-menu__title')][.//span[normalize-space()='Data center' or normalize-space()='Data Center']]"),
+        (By.XPATH, "//li[contains(@class,'sub-menu') or contains(@class,'submenu')]//*[normalize-space()='Data center' or normalize-space()='Data Center']"),
+        (By.XPATH, "//*[normalize-space(text())='Data center' or normalize-space(text())='Data Center']"),
+        (By.XPATH, "//*[normalize-space(text())='数据中心']"),
     ]
     
     data_center = None
@@ -392,10 +445,10 @@ def passo2_navegar_history_data(driver, wait):
     time.sleep(4) 
 
     seletores_history = [
-        (By.XPATH, "//li[contains(@class,'el-menu-item') and contains(.,'History data')]"),
-        (By.XPATH, "//span[text()='History data']/ancestor::li"),
-        (By.XPATH, "//a[contains(.,'History data')]"),
-        (By.XPATH, "//*[contains(text(),'History data')]"),
+        (By.XPATH, "//li[contains(@class,'menu-item')][contains(normalize-space(),'Historical Data') or contains(normalize-space(),'History data') or contains(normalize-space(),'History Data')]"),
+        (By.XPATH, "//*[normalize-space(text())='Historical Data' or normalize-space(text())='History data']"),
+        (By.XPATH, "//li[contains(@class,'menu-item')][contains(translate(normalize-space(),'HISTORYDA','historyda'),'history') and contains(translate(normalize-space(),'DATA','data'),'data') and not(contains(.,'Trend'))]"),
+        (By.XPATH, "//*[normalize-space(text())='历史数据']"),
     ]
     
     history_data = None
@@ -409,9 +462,13 @@ def passo2_navegar_history_data(driver, wait):
             continue
             
     if not history_data:
-        driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_passo2_history_data.png"))
+        driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_history.png"))
+        print("[diag] Itens de menu na página:")
+        for item in driver.find_elements(By.XPATH, "//li[contains(@class,'menu-item') or contains(@class,'sub-menu')]"):
+            texto = item.get_attribute("textContent").strip().replace("\n", " ")[:60]
+            print(f"[diag]  visível={item.is_displayed()} | {texto}")
         raise Exception("Não encontrou o item 'History data' no menu")
-        
+
     try:
         history_data.click()
     except Exception:
@@ -521,14 +578,24 @@ def passo3_selecionar_site(driver, wait):
         raise Exception("Não encontrei a opção 'LQA PUC Rio' no menu aberto")
 
     # Garante a visibilidade e clica via JS para disparar o sub-menu
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();", label_lqa)
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", label_lqa)
+    try:
+        no_lqa = label_lqa.find_element(By.XPATH, "./ancestor::li[1]")
+    except Exception:
+        no_lqa = label_lqa
+    try:
+        ActionChains(driver).move_to_element(no_lqa).pause(0.5).click().perform()
+    except Exception:
+        driver.execute_script("arguments[0].click();", no_lqa)
     time.sleep(2)
 
     # 4. Localiza e clica no Checkbox '0359'
+    no_0359 = "//li[contains(@class,'cascader-node')][.//*[contains(text(),'0359')]]"
     seletores_0359 = [
-        (By.XPATH, "//li[contains(@class,'el-cascader-node')][.//span[contains(text(),'0359')]]//label[contains(@class,'el-checkbox')]"),
-        (By.XPATH, "//li[contains(@class,'el-cascader-node')][.//span[contains(.,'0359')]]//label"),
-        (By.XPATH, "//*[contains(text(),'0359')]/ancestor::li//label"),
+        (By.XPATH, no_0359 + "//*[contains(@class,'el-checkbox__input')]"),
+        (By.XPATH, no_0359 + "//*[contains(@class,'el-checkbox')]"),
+        (By.XPATH, no_0359 + "//*[contains(@class,'el-radio')]"),
+        (By.XPATH, no_0359),
     ]
     checkbox_0359 = None
     for by, sel in seletores_0359:
@@ -541,9 +608,17 @@ def passo3_selecionar_site(driver, wait):
 
     if not checkbox_0359:
         driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_passo3_0359_erro.png"))
+        print("[diag] Opções do seletor de site:")
+        for no in driver.find_elements(By.XPATH, "//li[contains(@class,'cascader-node')]"):
+            print(f"[diag]  visível={no.is_displayed()} | {no.get_attribute('textContent').strip()[:50]}")
         raise Exception("Não encontrei o checkbox do site '0359'")
 
-    driver.execute_script("arguments[0].scrollIntoView({block: 'center'}); arguments[0].click();", checkbox_0359)
+    driver.execute_script("arguments[0].scrollIntoView({block: 'center'});", checkbox_0359)
+    try:
+        ActionChains(driver).move_to_element(checkbox_0359).pause(0.5).click().perform()
+    except Exception:
+        driver.execute_script("arguments[0].click();", checkbox_0359)
+    print("Site 0359 selecionado.")
     time.sleep(1)
 
     # Fecha o menu suspenso enviando ESC
@@ -660,20 +735,23 @@ def passo5_selecionar_intervalo(driver, wait):
 
 def calcular_periodo_ultima_hora():
     """
-    Calcula o intervalo fechado da HORA ANTERIOR (60 minutos completos).
-    Exemplo: Se rodar às 09:04, retorna ('2026-09-02 08:00:00', '2026-09-02 08:59:00')
+    Calcula o intervalo das últimas HORAS_POR_COLETA horas completas (horário de Brasília).
+    Exemplo com 3 horas: rodando às 09:04, retorna ('... 06:00:00', '... 08:59:00').
+    Buscar mais de uma hora cobre execuções atrasadas ou que falharam; a API do
+    site atualiza registros repetidos, então não há duplicação.
     """
-    agora = datetime.now()
-    hora_passada = agora - timedelta(hours=1)
-    
-    inicio = hora_passada.strftime("%Y-%m-%d %H:00:00")
-    fim = hora_passada.strftime("%Y-%m-%d %H:59:00")
-    
+    agora = agora_brasilia()
+    ultima_hora = agora - timedelta(hours=1)
+    primeira_hora = agora - timedelta(hours=HORAS_POR_COLETA)
+
+    inicio = primeira_hora.strftime("%Y-%m-%d %H:00:00")
+    fim = ultima_hora.strftime("%Y-%m-%d %H:59:00")
+
     return inicio, fim
 
 def passo6_preencher_datas(driver, wait):
     inicio, fim = calcular_periodo_ultima_hora()
-    print(f"Buscando hora cheia anterior (60 min completos): {inicio} -> {fim}")
+    print(f"Buscando as últimas {HORAS_POR_COLETA} horas completas: {inicio} -> {fim}")
 
     ActionChains(driver).send_keys(Keys.ESCAPE).perform()
     time.sleep(1)
@@ -770,20 +848,27 @@ def passo8_exportar(driver, wait):
     # 1. Localiza e clica no botão 'Export'
     seletores_export = [
         (By.XPATH, "//button[contains(@class,'el-button--warning')][.//span[text()='Export']]"),
-        (By.XPATH, "//button[contains(.,'Export') or contains(.,'Exportar')]"),
+        (By.XPATH, "//button[contains(translate(normalize-space(.),'EXPORT','export'),'export') or contains(.,'Exportar') or contains(.,'导出')]"),
+        (By.XPATH, "//button[contains(translate(normalize-space(.),'DOWNLOAD','download'),'download') or contains(.,'Excel')]"),
+        (By.XPATH, "//*[@title='Export' or @title='Download' or @title='导出']/ancestor-or-self::button"),
         (By.CSS_SELECTOR, "button.el-button--warning"),
     ]
     
     botao_export = None
     for by, sel in seletores_export:
         try:
-            botao_export = WebDriverWait(driver, 10).until(EC.presence_of_element_located((by, sel)))
+            botao_export = WebDriverWait(driver, 20).until(EC.presence_of_element_located((by, sel)))
             print(f"Export encontrado com: {sel}")
             break
         except Exception:
             continue
 
     if not botao_export:
+        driver.save_screenshot(os.path.join(PASTA_DOWNLOADS, "debug_passo8_export.png"))
+        print("[diag] Botões visíveis na página:")
+        for b in driver.find_elements(By.XPATH, "//button"):
+            if b.is_displayed():
+                print(f"[diag]  texto='{b.text.strip()[:30]}' title='{b.get_attribute('title')}' classe='{b.get_attribute('class')}'")
         raise Exception("Não encontrei o botão Export")
 
     # Clica no Export (usando JS de fallback caso esteja bloqueado)
@@ -843,7 +928,7 @@ def passo8_exportar(driver, wait):
     print("✅ Download disparado com sucesso.")
     time.sleep(5)
 
-def encontrar_arquivo_mais_recente(tempo_limite=15):
+def encontrar_arquivo_mais_recente(tempo_limite=60):
     """
     Aguarda a conclusão do download e retorna o arquivo *HistoryData.xls
     mais recente, garantindo que ele exista e não esteja vazio.
@@ -875,6 +960,9 @@ def encontrar_arquivo_mais_recente(tempo_limite=15):
 
 def passo9_apagar_colunas(df):
     existentes = [c for c in COLUNAS_APAGAR if c in df.columns]
+    existentes += [c for c in df.columns
+                   if any(p in str(c).lower() for p in ("latitude", "longitude", "纬度", "经度"))
+                   and c not in existentes]
     nao_encontradas = [c for c in COLUNAS_APAGAR if c not in df.columns]
     df = df.drop(columns=existentes)
     print(f"Passo 9: {len(existentes)} colunas apagadas")
@@ -1112,36 +1200,44 @@ def processar_e_salvar_drive():
                 pass
             
 def criar_driver():
-    from selenium import webdriver
-    from selenium.webdriver.edge.service import Service as EdgeService
-    from selenium.webdriver.edge.options import Options as EdgeOptions
-
-    options = EdgeOptions()
+    """Abre o Chromium escondido (headless). No Docker do Render ele já vem instalado."""
+    options = ChromeOptions()
     options.add_argument("--headless=new")
     options.add_argument("--no-sandbox")
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-gpu")
+    options.add_argument("--window-size=1920,1080")
+    options.add_argument("--lang=en-US")
 
-    # Mudar a estratégia de carregamento para 'eager' (interativo)
+    # Caminhos do Chromium e do chromedriver instalados pelo Dockerfile
+    binario = os.getenv("CHROME_BIN") or "/usr/bin/chromium"
+    if os.path.exists(binario):
+        options.binary_location = binario
+
     options.page_load_strategy = 'eager'
 
-    # Configuração de download nativa
     prefs = {
         "download.default_directory": PASTA_DOWNLOADS,
         "download.prompt_for_download": False,
         "download.directory_upgrade": True,
-        "safebrowsing.enabled": True
+        "safebrowsing.enabled": True,
+        "intl.accept_languages": "en-US,en",
     }
     options.add_experimental_option("prefs", prefs)
 
-    # 1. Defina o caminho do driver do Edge salvo localmente (evita o WinError 4551)
-    caminho_edgedriver = r"C:\Users\helen\OneDrive\MS800A_Air_Quality_Monitoring_System\plataforma_qualidade_do_ar\msedgedriver.exe"
-    service = EdgeService(executable_path=caminho_edgedriver)
+    caminho_driver = os.getenv("CHROMEDRIVER_PATH") or "/usr/bin/chromedriver"
+    if os.path.exists(caminho_driver):
+        driver = webdriver.Chrome(service=Service(executable_path=caminho_driver), options=options)
+    else:
+        # Fora do Docker: o Selenium baixa o driver certo sozinho
+        driver = webdriver.Chrome(options=options)
 
-    # 2. Instancie o Edge em vez do Chrome
-    driver = webdriver.Edge(service=service, options=options)
-    
-    # Timeouts e esperas
+    # Garante que downloads funcionem no modo headless
+    try:
+        driver.execute_cdp_cmd("Page.setDownloadBehavior", {"behavior": "allow", "downloadPath": PASTA_DOWNLOADS})
+    except Exception:
+        pass
+
     driver.set_page_load_timeout(60)
     driver.implicitly_wait(10)
 
@@ -1163,7 +1259,7 @@ def main():
             return
 
         time.sleep(2)
-        passo1_abrir_menu(driver, wait)
+        #passo1_abrir_menu(driver, wait)
         passo1_5_garantir_sidebar_aberta(driver, wait)
         passo2_navegar_history_data(driver, wait)
         passo3_selecionar_site(driver, wait)
@@ -1201,76 +1297,44 @@ def main():
         print("--------------------------------------------------")
         raise e
 
-def limpar_processos_chromedriver():
-    """
-    Força o encerramento de instâncias presas do ChromeDriver e do Chrome
-    no Windows para liberar portas de comunicação HTTP do Selenium.
-    """
-    try:
-        os.system("taskkill /F /IM chromedriver.exe /T >nul 2>&1")
-        os.system("taskkill /F /IM chrome.exe /T >nul 2>&1")
-    except Exception:
-        pass
+def limpar_arquivos_antigos():
+    """Apaga planilhas de execuções anteriores (só importa no modo --loop)."""
+    for arq in glob.glob(os.path.join(PASTA_DOWNLOADS, "*HistoryData.xls")):
+        try:
+            os.remove(arq)
+        except Exception:
+            pass
 
-from datetime import datetime, timedelta
-import time
 
 def executar_coleta():
-    print(f"\n==================================================")
-    print(f"⏰ [DISPARO AUTOMÁTICO] {time.strftime('%d/%m/%Y %H:%M:%S')}")
-    print(f"==================================================")
-    
+    print("\n==================================================")
+    print(f"⏰ [COLETA] {agora_brasilia().strftime('%d/%m/%Y %H:%M:%S')} (horário de Brasília)")
+    print("==================================================")
+
+    limpar_arquivos_antigos()
     try:
-        # 1. Garante ambiente limpo antes de abrir o navegador
-        limpar_processos_chromedriver()
-
-        # 2. Chama a função principal de raspagem e envio dos dados ao Django
-        main() 
+        main()
         print("✅ Ciclo de coleta finalizado com sucesso!")
-
+        return True
     except Exception as e:
         print(f"❌ ERRO durante a execução do robô: {e}")
+        return False
 
-    finally:
-        # 3. Limpa processos em segundo plano
-        limpar_processos_chromedriver()
-
-# -------------------------------------------------------------
-    # CÁLCULO INFALÍVEL DO PRÓXIMO DISPARO (1 HORA À FRENTE NO MINUTO :04)
-    # -------------------------------------------------------------
-    agora = datetime.now()
-    
-    # Adiciona 1 hora ao horário de término e fixa o minuto em 04:00
-    proximo_disparo = (agora + timedelta(hours=1)).replace(minute=4, second=0, microsecond=0)
-
-    print(f"\n⏳ Ciclo finalizado! Próxima coleta agendada para: {proximo_disparo.strftime('%d/%m/%Y às %H:%M:%S')}")
-    print("-----------------------------------------------------------------------------------------")
 
 if __name__ == "__main__":
     print("\n🚀 [INICIALIZAÇÃO] Robô de Coleta de Qualidade do Ar")
     print("--------------------------------------------------")
-    
-# 1. Configura o agendamento
-    schedule.every().hour.at(":04").do(executar_coleta)
 
-    # 2. Executa a primeira coleta de arranque/teste
-    print("🔄 Executando primeira coleta de arranque...")
-    executar_coleta()
-
-    # 3. Calcula e exibe o próximo disparo real cravado no horário de Brasília
-    agora = datetime.now(ZoneInfo("America/Sao_Paulo"))
-    if agora.minute >= 4:
-        proximo_disparo = (agora + timedelta(hours=1)).replace(minute=4, second=0, microsecond=0)
-    else:
-        proximo_disparo = agora.replace(minute=4, second=0, microsecond=0)
-
-    print(f"\n⏳ Agendador ativo! Próxima coleta agendada para: {proximo_disparo.strftime('%d/%m/%Y às %H:%M:%S')}")
-    print("👉 Mantenha esta janela do terminal ABERTA para a automação funcionar.\n")
-
-    # 4. Loop infinito de verificação otimizado
-    while True:
-        try:
+    if "--loop" in sys.argv:
+        # Modo antigo (computador ligado): coleta agora e depois a cada hora, no minuto :04
+        import schedule
+        schedule.every().hour.at(":04").do(executar_coleta)
+        executar_coleta()
+        print("\n⏳ Agendador ativo. Mantenha esta janela aberta.")
+        while True:
             schedule.run_pending()
-            time.sleep(1)  # Evita consumo excessivo de CPU e alinha as checagens por segundo
-        except Exception as err_loop:
-            print(f"⚠️ Alerta no loop do agendador: {err_loop}")
+            time.sleep(1)
+    else:
+        # Modo Render: uma coleta e termina. Código de saída 1 marca a execução como falha no painel.
+        sucesso = executar_coleta()
+        sys.exit(0 if sucesso else 1)

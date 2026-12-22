@@ -1,0 +1,8 @@
+selenium>=4.20
+requests
+pandas
+numpy
+ddddocr
+xlrd
+openpyxl
+schedule

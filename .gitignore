@@ -1,0 +1,9 @@
+
+*HistoryData.xls
+debug_*.png
+erro_*.png
+*.tmp
+*.zip
+msedgedriver.exe
+__pycache__/
+Baixar_Dados_Sensor_Referencia_PUC_Rio.py
