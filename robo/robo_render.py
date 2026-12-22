@@ -126,23 +126,21 @@ COLUNAS_RENOMEAR = {
 }
 
 def verificar_medicoes_incompletas(df_horario, df_diario, col_tempo):
-    avisos = []
-
-    horas_incompletas = df_horario[df_horario["Qtd medicao"] < MINIMO_MEDICOES_HORA]
-    if not horas_incompletas.empty:
-        avisos.append("Médias HORÁRIAS incompletas:")
-        for _, row in horas_incompletas.iterrows():
-            hora = pd.to_datetime(row[col_tempo]).strftime("%d/%m/%Y %H:%M")
-            avisos.append(f"   - {hora} → {int(row['Qtd medicao'])} medições (esperado: 60)")
-
-    dias_incompletas = df_diario[df_diario["Qtd medicao"] < MINIMO_MEDICOES_DIA]
-    if not dias_incompletas.empty:
-        avisos.append("\nMédias DIÁRIAS incompletas:")
-        for _, row in dias_incompletas.iterrows():
-            dia = pd.to_datetime(row[col_tempo]).strftime("%d/%m/%Y")
-            avisos.append(f"   - {dia} → {int(row['Qtd medicao'])} medições (esperado: 1440)")
-
-    return "\n".join(avisos) if avisos else None
+    """
+    Avisa só sobre a hora MAIS RECENTE da coleta.
+    - As horas anteriores já foram avaliadas nas execuções passadas (evita alerta repetido).
+    - A média diária não é avaliada: cada execução só vê algumas horas do dia,
+      então ela sempre pareceria incompleta.
+    """
+    if df_horario.empty:
+        return None
+    ultima = df_horario.sort_values(col_tempo).iloc[-1]
+    qtd = int(ultima["Qtd medicao"])
+    if qtd >= MINIMO_MEDICOES_HORA:
+        return None
+    hora = pd.to_datetime(ultima[col_tempo]).strftime("%d/%m/%Y %H:%M")
+    return (f"Média HORÁRIA incompleta:\n"
+            f"   - {hora} → {qtd} medições válidas (esperado: 60; mínimo: {MINIMO_MEDICOES_HORA})")
 
 def enviar_relatorios_por_email(arquivos_para_enviar, aviso_medições=None):
     if not EMAIL_REMETENTE or not SENHA_REMETENTE:
@@ -175,14 +173,28 @@ def enviar_relatorios_por_email(arquivos_para_enviar, aviso_medições=None):
                 print(f"Arquivo anexado: {nome_exibicao}")
                 
     # Conecta ao servidor do Gmail e envia
+    senha = SENHA_REMETENTE.replace(" ", "")
     try:
-        with smtplib.SMTP("smtp.gmail.com", 587) as server: # Usa a porta padrão TLS do Gmail
-            server.starttls()
-            server.login(EMAIL_REMETENTE, SENHA_REMETENTE.replace(" ", ""))
+        # 1ª tentativa: porta 465 com SSL (costuma passar em servidores na nuvem)
+        with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
+            server.login(EMAIL_REMETENTE, senha)
             server.sendmail(EMAIL_REMETENTE, EMAIL_DESTINATARIO, msg.as_string())
-        print("E-mail enviado com sucesso com todos os anexos!")
+        print("E-mail enviado com sucesso (porta 465)!")
+        return
+    except smtplib.SMTPAuthenticationError as e:
+        print(f"Erro de login no Gmail: confira GMAIL_REMETENTE e GMAIL_SENHA_APP. Detalhe: {e}")
+        return
     except Exception as e:
-        print(f"Erro ao enviar o e-mail: {e}")
+        print(f"Porta 465 falhou ({type(e).__name__}: {e}). Tentando a porta 587...")
+    try:
+        # 2ª tentativa: porta 587 com STARTTLS
+        with smtplib.SMTP("smtp.gmail.com", 587, timeout=30) as server:
+            server.starttls()
+            server.login(EMAIL_REMETENTE, senha)
+            server.sendmail(EMAIL_REMETENTE, EMAIL_DESTINATARIO, msg.as_string())
+        print("E-mail enviado com sucesso (porta 587)!")
+    except Exception as e:
+        print(f"Erro ao enviar o e-mail ({type(e).__name__}): {e}")
 
 def merge_sem_duplicatas(df_drive, df_novo, col_tempo):
     df_drive[col_tempo] = pd.to_datetime(df_drive[col_tempo])
@@ -1051,15 +1063,25 @@ def preparar_tempo(df):
     print(f"Coluna de tempo: '{col_tempo}'")
     return df, col_tempo
 
+POLUENTES_VALIDACAO = ["pm25", "pm10", "o3", "no2", "so2"]
+
+def marcar_leituras_validas(df):
+    """Coluna auxiliar: 1 quando a linha tem pelo menos um poluente medido."""
+    cols = [c for c in POLUENTES_VALIDACAO if c in df.columns]
+    if cols:
+        return df[cols].notna().any(axis=1).astype(int)
+    return pd.Series(1, index=df.index)
+
 def passo11_media_horaria(df, col_tempo):
     df_h = df.copy()
     df_h["Hora"] = df_h[col_tempo].dt.floor("h")
-    colunas_numericas = df_h.select_dtypes(include="number").columns.tolist()
+    df_h["_valida"] = marcar_leituras_validas(df_h)
+    colunas_numericas = [c for c in df_h.select_dtypes(include="number").columns if c != "_valida"]
     resultado = df_h.groupby("Hora").agg(
         **{col: (col, "mean") for col in colunas_numericas},
-        **{"Qtd medicao": (col_tempo, "count")}
+        **{"Qtd medicao": ("_valida", "sum")}
     ).reset_index()
-    resultado.rename(columns={"Hora": col_tempo}, inplace=True)
+    resultado = resultado.rename(columns={"Hora": col_tempo})
     cols_num = resultado.select_dtypes(include="number").columns
     resultado[cols_num] = resultado[cols_num].round(4)
     print(f"Média horária gerada: {len(resultado)} linhas")
@@ -1068,12 +1090,13 @@ def passo11_media_horaria(df, col_tempo):
 def passo12_media_diaria(df, col_tempo):
     df_d = df.copy()
     df_d["Data"] = df_d[col_tempo].dt.date
-    colunas_numericas = df_d.select_dtypes(include="number").columns.tolist()
+    df_d["_valida"] = marcar_leituras_validas(df_d)
+    colunas_numericas = [c for c in df_d.select_dtypes(include="number").columns if c != "_valida"]
     resultado = df_d.groupby("Data").agg(
         **{col: (col, "mean") for col in colunas_numericas},
-        **{"Qtd medicao": (col_tempo, "count")}
+        **{"Qtd medicao": ("_valida", "sum")}
     ).reset_index()
-    resultado.rename(columns={"Data": col_tempo}, inplace=True)
+    resultado = resultado.rename(columns={"Data": col_tempo})
     cols_num = resultado.select_dtypes(include="number").columns
     resultado[cols_num] = resultado[cols_num].round(4)
     print(f"Média diária gerada: {len(resultado)} linhas")
@@ -1118,7 +1141,9 @@ def processar_e_salvar_drive():
         return
 
     # 3. Criação dos conjuntos de dados
-    df_bruto = df.copy().round(4) 
+    df_bruto = df.copy()
+    _num = df_bruto.select_dtypes(include='number').columns
+    df_bruto[_num] = df_bruto[_num].round(4)
     df_horario = passo11_media_horaria(df, col_tempo)
     df_diario  = passo12_media_diaria(df, col_tempo)
 
