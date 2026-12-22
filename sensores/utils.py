@@ -1,6 +1,6 @@
 from datetime import timedelta
 from django.utils import timezone
-from django.db.models import Avg
+from django.db.models import Avg, Count, Max
 from .models import MedicaoSensor
 
 # 1. Tabela de Faixas Oficial CONAMA 506/2024 no escopo global
@@ -74,46 +74,27 @@ def calcular_iqa_poluente(concentracao, tabela_faixas):
     return None
 
 
-def obter_medias_moveis_banco(estacao_id=None):
-    """
-    Busca as medições no banco de dados e calcula as MÉDIAS MÓVEIS
-    respeitando as janelas temporais da norma CONAMA 506/2024.
-    """
-    agora = timezone.now()
+# Janelas da CONAMA 506/2024 (em horas) e mínimo de médias horárias válidas (75%)
+JANELAS = {'pm25': 24, 'pm10': 24, 'so2': 24, 'o3': 8, 'no2': 1}
+MIN_HORAS = {24: 18, 8: 6, 1: 1}
+MIN_LEITURAS_HORA = 45  # 75% das 60 leituras de 1 minuto
 
-    queryset = MedicaoSensor.objects.all()
-    if estacao_id:
-        queryset = queryset.filter(estacao_id=estacao_id)
 
-    # 1. Janela de 24 horas (PM2.5, PM10, SO2)
-    limite_24h = agora - timedelta(hours=24)
-    medias_24h = queryset.filter(timestamp__gte=limite_24h).aggregate(
-        pm25=Avg('pm25'),
-        pm10=Avg('pm10'),
-        so2=Avg('so2')
-    )
-
-    # 2. Janela de 8 horas (O3, CO)
-    limite_8h = agora - timedelta(hours=8)
-    medias_8h = queryset.filter(timestamp__gte=limite_8h).aggregate(
-        o3=Avg('o3'),
-        co=Avg('co')
-    )
-
-    # 3. Janela de 1 hora (NO2)
-    limite_1h = agora - timedelta(hours=1)
-    medias_1h = queryset.filter(timestamp__gte=limite_1h).aggregate(
-        no2=Avg('no2')
-    )
-
-    return {
-        'pm25': medias_24h['pm25'],
-        'pm10': medias_24h['pm10'],
-        'so2': medias_24h['so2'],
-        'o3': medias_8h['o3'],
-        'co': medias_8h['co'],
-        'no2': medias_1h['no2'],
-    }
+def obter_medias_moveis_banco():
+    """Médias móveis da CONAMA 506/2024 calculadas com as MÉDIAS HORÁRIAS,
+    ancoradas na última hora recebida (e não no relógio do servidor)."""
+    qs = MedicaoSensor.objects.filter(tipo='horario', qtd_medicao__gte=MIN_LEITURAS_HORA)
+    ultima = qs.aggregate(t=Max('timestamp'))['t']  # início da última hora completa recebida
+    if ultima is None:
+        return {}
+    medias = {}
+    for poluente, horas in JANELAS.items():
+        inicio = ultima - timedelta(hours=horas - 1)
+        r = (qs.filter(timestamp__gte=inicio, timestamp__lte=ultima)
+               .exclude(**{f'{poluente}__isnull': True})
+               .aggregate(m=Avg(poluente), n=Count('id')))
+        medias[poluente] = r['m'] if r['n'] >= MIN_HORAS[horas] else None
+    return medias
 
 
 def calcular_iqa_global(medicoes=None, estacao_id=None):
@@ -121,7 +102,7 @@ def calcular_iqa_global(medicoes=None, estacao_id=None):
     Calcula o IQA global considerando as faixas do CONAMA 506/2024.
     """
     if medicoes is None:
-        medicoes = obter_medias_moveis_banco(estacao_id=estacao_id)
+        medicoes = obter_medias_moveis_banco()
 
     indices_calculados = {}
 
